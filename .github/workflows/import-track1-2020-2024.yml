@@ -1,0 +1,67 @@
+name: Import official MCC Track 1 archives 2020-2024
+on:
+  push:
+    paths:
+      - '.github/workflows/import-track1-2020-2024.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: addams-public-input-import
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and inventory official inputs
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, pathlib, os, tarfile, subprocess, re
+          sources = [
+            (2020,10031810,'604e5d0a1da757fc763810782ffe0092','Johannes K. Fichte, Markus Hecher, Florim Hamiti'),
+            (2021,13988776,'b12ca80b995e51bb90a151ff629a1a91','Johannes Fichte, Markus Hecher'),
+            (2022,10012860,'f47ae7ec395fc2a89120799c3a520d55','Johannes Fichte, Markus Hecher'),
+            (2024,14249068,'2818d425fab0d89e666237241ca610bc','Johannes Fichte, Markus Hecher, Arijit Shaw')]
+          for year,record,md5,authors in sources:
+              filename=f'mc{year}-track1-mc_competition.tar'
+              url=f'https://zenodo.org/records/{record}/files/{filename}?download=1'
+              tmp=pathlib.Path(os.environ['RUNNER_TEMP'])/filename
+              subprocess.run(['curl','--fail','--location','--retry','2','--max-time','240',url,'-o',str(tmp)],check=True)
+              raw=tmp.read_bytes()
+              if hashlib.md5(raw).hexdigest()!=md5: raise ValueError(f'Archive checksum mismatch: {year}')
+              sha=hashlib.sha256(raw).hexdigest()
+              del raw
+              root=pathlib.Path(f'benchmarks/public/{year}/track1')
+              root.mkdir(parents=True,exist_ok=True)
+              rows=[]
+              with tarfile.open(tmp,'r:*') as archive:
+                  for item in archive:
+                      if not item.isfile(): continue
+                      name=pathlib.PurePosixPath(item.name)
+                      if not re.search(r'(?:\.cnf|\.mcc2020_cnf)(?:\.(?:xz|gz|bz2))?$',name.name,re.I): continue
+                      if name.is_absolute() or '..' in name.parts: raise ValueError(f'Unsafe archive entry {name}')
+                      out=root.joinpath(*name.parts)
+                      out.parent.mkdir(parents=True,exist_ok=True)
+                      if item.size>=95_000_000: raise ValueError(f'File too large {name}')
+                      data=archive.extractfile(item).read()
+                      if out.exists() and out.read_bytes()!=data: raise ValueError(f'Conflict {out}')
+                      out.write_bytes(data)
+                      rows.append((out.relative_to(root).as_posix(),len(data),hashlib.sha256(data).hexdigest()))
+              if not rows or len({r[0] for r in rows})!=len(rows): raise ValueError(f'Invalid input inventory {year}')
+              (root/'SHA256.tsv').write_text('path\tbytes\tsha256\n'+''.join(f'{p}\t{n}\t{h}\n' for p,n,h in sorted(rows)))
+              (root/'PROVENANCE.md').write_text(f'# MCC {year} Track 1\n\n{authors}. Model Counting Competition {year}: Competition Instances. DOI 10.5281/zenodo.{record}. https://zenodo.org/records/{record}. CC BY 4.0: https://creativecommons.org/licenses/by/4.0/. Original archived input bytes retained. Archive MD5: {md5}. Archive SHA-256: {sha}. Imported input count: {len(rows)}.\n')
+              print(f'{year}: {len(rows)} original inputs; archive SHA256={sha}',flush=True)
+              tmp.unlink()
+          PY
+      - name: Commit only benchmark data
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- benchmarks/public/2020/track1 benchmarks/public/2021/track1 benchmarks/public/2022/track1 benchmarks/public/2024/track1
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Import official MCC Track 1 inputs 2020, 2021, 2022 and 2024"
+          git push origin HEAD:main
