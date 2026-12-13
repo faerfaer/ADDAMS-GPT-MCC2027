@@ -1,0 +1,128 @@
+name: Import MCC 2025 and 2026 official public inputs
+on:
+  push:
+    paths:
+      - '.github/workflows/import-track1-2025-2026.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: addams-public-input-import
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Discover and download Track 1 from official public shares
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, hashlib, io, json, pathlib, re, tarfile, zipfile, urllib.request, urllib.parse, xml.etree.ElementTree as ET
+          from collections import deque
+          inputs = re.compile(r'\.cnf(?:\.(?:xz|gz|bz2))?$', re.I)
+          archives = re.compile(r'\.(?:tar(?:\.(?:xz|gz|bz2))?|tgz|zip)$', re.I)
+          t1 = re.compile(r'(?<![a-z0-9])track[\s_-]*1(?![a-z0-9])', re.I)
+          other = re.compile(r'(?<![a-z0-9])track[\s_-]*(?:1f|2[a-z]?|3|4|5[a-z]?)(?![a-z0-9])', re.I)
+          ns = {'d':'DAV:'}
+          base = 'https://nextcloud.liu.se'
+          def fetch(url, token, method='GET'):
+              headers = {'Authorization':'Basic '+base64.b64encode((token+':').encode()).decode(),'User-Agent':'ADDAMS-MCC-benchmark-import'}
+              if method=='PROPFIND':
+                  headers['Depth']='1'
+                  headers['Content-Type']='application/xml'
+                  body=b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/></d:prop></d:propfind>'
+              else: body=None
+              req=urllib.request.Request(url, data=body,headers=headers,method=method)
+              with urllib.request.urlopen(req,timeout=90) as r:
+                  return r.read()
+          def listdir(url,token):
+              root=ET.fromstring(fetch(url,token,'PROPFIND'))
+              here=urllib.parse.unquote(urllib.parse.urlsplit(url).path).rstrip('/')
+              rows=[]
+              for res in root.findall('d:response',ns):
+                  href=res.findtext('d:href',namespaces=ns)
+                  if not href: continue
+                  u=urllib.parse.urljoin(url,href)
+                  if urllib.parse.urlsplit(u).netloc!=urllib.parse.urlsplit(base).netloc: raise ValueError('Unexpected DAV host')
+                  if urllib.parse.unquote(urllib.parse.urlsplit(u).path).rstrip('/')==here: continue
+                  name=urllib.parse.unquote(urllib.parse.urlsplit(u).path).rstrip('/').split('/')[-1]
+                  folder=res.find('.//d:resourcetype/d:collection',ns) is not None
+                  if folder and not u.endswith('/'): u+='/'
+                  rows.append((name,u,folder))
+              return rows
+          def collect_archive(raw, add, context):
+              if zipfile.is_zipfile(io.BytesIO(raw)):
+                  with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                      for item in z.infolist():
+                          if not item.is_dir() and inputs.search(item.filename): add(item.filename,z.read(item),context)
+              else:
+                  with tarfile.open(fileobj=io.BytesIO(raw),mode='r:*') as t:
+                      for item in t:
+                          if item.isfile() and inputs.search(item.name): add(item.name,t.extractfile(item).read(),context)
+          successes=0
+          status={}
+          for year,token in [(2025,'6t5t2r3CRJZzMCX'),(2026,'STzdpXNgZDZaPRo')]:
+              root=pathlib.Path(f'benchmarks/public/{year}/track1')
+              found={}
+              try:
+                  def add(name,data,context):
+                      p=pathlib.PurePosixPath(name)
+                      if p.is_absolute() or '..' in p.parts: raise ValueError('Unsafe archive entry')
+                      combined=context+'/'+name
+                      if other.search(combined) or not t1.search(combined): return
+                      if len(data)>=95_000_000: raise ValueError(f'File too large {name}')
+                      key=p.name
+                      if key in found and found[key][0]!=data: raise ValueError(f'Conflicting originals: {key}')
+                      found[key]=(data,combined)
+                  for start in [base+'/public.php/webdav/',base+'/public.php/dav/files/'+token+'/']:
+                      try:
+                          initial=listdir(start,token)
+                          break
+                      except Exception as e:
+                          print(f'{year} DAV endpoint failed: {e}',flush=True)
+                  else: raise RuntimeError('No supported public DAV endpoint')
+                  q=deque((n,u,d,n) for n,u,d in initial)
+                  visited=set()
+                  while q:
+                      name,url,folder,rel=q.popleft()
+                      if url in visited: continue
+                      visited.add(url)
+                      if len(visited)>2000: raise RuntimeError('Discovery limit reached')
+                      if other.search(rel) or re.search(r'(?:^|/)(?:results?|logs?|solvers?|answers?|counts?)(?:/|$)',rel,re.I): continue
+                      if folder:
+                          for n,u,d in listdir(url,token): q.append((n,u,d,rel+'/'+n))
+                      elif inputs.search(name) and t1.search(rel): add(name,fetch(url,token),rel)
+                      elif archives.search(name) and t1.search(rel): collect_archive(fetch(url,token),add,rel)
+                  if not found: raise ValueError('No verified Track 1 inputs found')
+                  root.mkdir(parents=True,exist_ok=True)
+                  rows=[]
+                  for name,(data,origin) in sorted(found.items()):
+                      out=root/name
+                      if out.exists() and out.read_bytes()!=data: raise ValueError(f'Existing original differs: {name}')
+                      out.write_bytes(data)
+                      rows.append((name,len(data),hashlib.sha256(data).hexdigest(),origin))
+                  (root/'SHA256.tsv').write_text('path\tbytes\tsha256\torigin\n'+''.join(f'{p}\t{n}\t{h}\t{o}\n' for p,n,h,o in rows))
+                  (root/'PROVENANCE.md').write_text(f'# MCC {year} Track 1\n\nOfficial organizer draft download: https://nextcloud.liu.se/s/{token}\n\nOrganizer benchmark call: https://mccompetition.org/{year}/cfb{year} (expects CC-BY-compatible publication). Organizer attribution: Johannes K. Fichte, Markus Hecher, Arijit Shaw; original benchmark authors retain attribution. Original file bytes preserved. Separate answer/log/solver files excluded. {len(rows)} inputs discovered in this share; completeness of final competition set is not asserted.\n')
+                  status[year]={'inputs':len(rows),'source':f'https://nextcloud.liu.se/s/{token}','scope':'official published draft share'}
+                  successes+=1
+                  print(f'{year}: {len(rows)} original inputs',flush=True)
+              except Exception as e:
+                  status[year]={'error':str(e)}
+                  print(f'{year}: BLOCKED: {e}',flush=True)
+          pathlib.Path('benchmarks/nextcloud-import-status.json').write_text(json.dumps(status,indent=2)+'\n')
+          if not successes: print('No source imported; inspect recorded blockers.')
+          PY
+      - name: Persist original inputs and import report
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- benchmarks/nextcloud-import-status.json
+          for year in 2025 2026; do
+            if test -f "benchmarks/public/$year/track1/SHA256.tsv"; then git add -- "benchmarks/public/$year/track1/"; fi
+          done
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Import official published Track 1 inputs and record blockers"
+          git push origin HEAD:main
