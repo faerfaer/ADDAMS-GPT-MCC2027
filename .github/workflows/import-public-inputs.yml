@@ -1,0 +1,66 @@
+name: Import verified public benchmark inputs
+on:
+  push:
+    paths:
+      - '.github/workflows/import-public-inputs.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: addams-public-input-import
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify official competition archive
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 --max-time 240 'https://zenodo.org/records/10012864/files/mc2023-track1-mc_competition.tar?download=1' -o "$RUNNER_TEMP/instances.tar"
+          echo "1d1e8097c997aa47fc7f4a2a2a1de66c  $RUNNER_TEMP/instances.tar" | md5sum --check
+          echo "169732f0ff11bd85f30a89a49a5d9dd567b6817b8850d3ec20db8abd70700851  $RUNNER_TEMP/instances.tar" | sha256sum --check
+      - name: Import original input files only
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, pathlib, tarfile
+          root = pathlib.Path('benchmarks/public/2023/track1')
+          root.mkdir(parents=True, exist_ok=True)
+          rows = []
+          with tarfile.open(pathlib.Path(os.environ['RUNNER_TEMP']) / 'instances.tar', 'r:*') as archive:
+              for item in archive:
+                  if not item.isfile():
+                      continue
+                  name = pathlib.PurePosixPath(item.name)
+                  if not name.name.lower().endswith(('.cnf', '.cnf.gz', '.cnf.xz', '.cnf.bz2', '.mcc2023_cnf')):
+                      continue
+                  if name.is_absolute() or '..' in name.parts:
+                      raise ValueError(f'Unsafe archive entry: {name}')
+                  out = root.joinpath(*name.parts)
+                  out.parent.mkdir(parents=True, exist_ok=True)
+                  data = archive.extractfile(item).read()
+                  if len(data) >= 95_000_000:
+                      raise ValueError('Input exceeds safe GitHub file size')
+                  if out.exists() and out.read_bytes() != data:
+                      raise ValueError(f'Existing file differs: {out}')
+                  out.write_bytes(data)
+                  rows.append((out.relative_to(root).as_posix(), len(data), hashlib.sha256(data).hexdigest()))
+          assert len(rows) == 200 and len({r[0] for r in rows}) == 200, f'Unexpected input count: {len(rows)}'
+          (root / 'SHA256.tsv').write_text('path\tbytes\tsha256\n' + ''.join(f'{p}\t{n}\t{h}\n' for p,n,h in sorted(rows)))
+          (root / 'PROVENANCE.md').write_text('Original unmodified benchmark inputs from Johannes Fichte and Markus Hecher, Model Counting Competition 2023: Competition Instances, Zenodo, DOI 10.5281/zenodo.10012864. Source: https://zenodo.org/records/10012864 . Dataset license: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Only CNF inputs imported; no separate answer files or solver code. Family-corpus membership is not asserted.\n')
+          print(f'Imported {len(rows)} original inputs; {sum(r[1] for r in rows)} bytes')
+          PY
+      - name: Commit only benchmark data
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- benchmarks/public/2023/track1/
+          if git diff --cached --quiet; then
+            echo "Already imported."
+            exit 0
+          fi
+          git commit -m "Import official MCC2023 track 1 CNFs with provenance and SHA-256"
+          git push origin HEAD:main
