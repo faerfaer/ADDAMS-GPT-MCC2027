@@ -1,0 +1,37 @@
+name: Public benchmark preflight
+on:
+  push:
+    paths:
+      - '.github/workflows/benchmark-preflight.yml'
+      - 'benchmarks/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify environment and synthetic input
+        run: |
+          set -euo pipefail
+          g++ --version
+          free -h
+          nproc
+          sha256sum benchmarks/smoke.cnf
+          test "$(grep -c '^p cnf 3 1$' benchmarks/smoke.cnf)" = 1
+      - name: Download official 2023 track 1
+        run: |
+          set -euo pipefail
+          mkdir -p receipts
+          curl --fail --location --retry 2 --max-time 180 'https://zenodo.org/records/10012864/files/mc2023-track1-mc_competition.tar?download=1' -o "$RUNNER_TEMP/instances.tar"
+          echo "1d1e8097c997aa47fc7f4a2a2a1de66c  $RUNNER_TEMP/instances.tar" | md5sum --check
+          sha256sum "$RUNNER_TEMP/instances.tar" | tee receipts/archive.sha256
+          tar -tf "$RUNNER_TEMP/instances.tar" | wc -l | tee receipts/archive-entry-count.txt
+          printf '%s\n' 'https://zenodo.org/records/10012864' > receipts/provenance.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-preflight-receipt
+          path: receipts/
+          retention-days: 7
