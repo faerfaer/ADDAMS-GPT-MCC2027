@@ -64,4 +64,9 @@ jobs:
           git add -- benchmarks/public/2020/track1 benchmarks/public/2021/track1 benchmarks/public/2022/track1 benchmarks/public/2024/track1
           if git diff --cached --quiet; then exit 0; fi
           git commit -m "Import official MCC Track 1 inputs 2020, 2021, 2022 and 2024"
-          git push origin HEAD:main
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git rebase origin/main
+            if git push origin HEAD:main; then exit 0; fi
+          done
+          exit 1
