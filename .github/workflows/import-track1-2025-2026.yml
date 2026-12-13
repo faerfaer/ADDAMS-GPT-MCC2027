@@ -7,7 +7,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: addams-public-input-import
+  group: addams-public-input-import-nextcloud
   cancel-in-progress: false
 jobs:
   import:
@@ -125,4 +125,9 @@ jobs:
           done
           if git diff --cached --quiet; then exit 0; fi
           git commit -m "Import official published Track 1 inputs and record blockers"
-          git push origin HEAD:main
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git rebase origin/main
+            if git push origin HEAD:main; then exit 0; fi
+          done
+          exit 1
