@@ -1,0 +1,12 @@
+{
+  "scope": "public infrastructure only",
+  "accepted_new_solutions": {
+    "L27": 0,
+    "I27": 0
+  },
+  "family_corpus_transferred": false,
+  "solver_sources_published": false,
+  "solver_binaries_published": false,
+  "regression_completed": false,
+  "competition_runs_verified": false
+}
