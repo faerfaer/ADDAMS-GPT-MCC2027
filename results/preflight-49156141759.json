@@ -1,0 +1,21 @@
+{
+  "scope": "infrastructure preflight, not a contest solver run",
+  "run_id": 49156141759,
+  "job_id": 151214024833,
+  "conclusion": "success",
+  "commit": "496844a89cef6bd17c3e2598e429d868af23183f",
+  "runner": {
+    "compiler": "g++ 15.2.0",
+    "logical_cpus": 4,
+    "memory_reported": "15Gi"
+  },
+  "archive": {
+    "source": "https://zenodo.org/records/10012864",
+    "name": "mc2023-track1-mc_competition.tar",
+    "md5_verified": "1d1e8097c997aa47fc7f4a2a2a1de66c",
+    "sha256": "169732f0ff11bd85f30a89a49a5d9dd567b6817b8850d3ec20db8abd70700851",
+    "tar_entries": 201
+  },
+  "artifact_id": 16693322923,
+  "solver_executed": false
+}
